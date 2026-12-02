@@ -101,13 +101,27 @@ public class JnEntityBotCommandStepEndMessage implements CcpEntityConfigurator {
 	 * @return the records
 	 */
 	public static List<CcpJsonRepresentation> getBotReplyEndMessages(String... stepNames) {
-		String botReply = "{" + JnJsonInstantMessengerFields.botReply + "}";
+		CcpJsonFieldName[] botReply = {JnJsonInstantMessengerFields.botReply};
+		List<CcpJsonRepresentation> endMessages = getEndMessagesOfTheFields(botReply, stepNames);
+		return endMessages;
+	}
+
+	/**
+	 * The end messages of steps that end by sending the operator the values of the given fields, one after the other
+	 * (since 2026-12-02): {@code botReply} followed by a text an earlier step left in the session, for instance. One record
+	 * per step and language.
+	 * @param fields the fields whose values make the message, in this order
+	 * @param stepNames the steps
+	 * @return the records
+	 */
+	public static List<CcpJsonRepresentation> getEndMessagesOfTheFields(CcpJsonFieldName[] fields, String... stepNames) {
+		String template = JnEntityBotCommandStep.getTemplateOfTheFields(fields);
 		JnLanguage[] languages = JnLanguage.values();
 		List<CcpJsonRepresentation> endMessages = new ArrayList<>();
 
 		for (String stepName : stepNames) {
 			for (JnLanguage language : languages) {
-				CcpJsonRepresentation endMessage = getEndMessage(stepName, language, botReply);
+				CcpJsonRepresentation endMessage = getEndMessage(stepName, language, template);
 				endMessages.add(endMessage);
 			}
 		}

@@ -166,11 +166,48 @@ public class JnEntityBotCommandStep implements CcpEntityConfigurator {
 	 * @return the message in every language
 	 */
 	public static CcpJsonRepresentation[] getBotReplyInEveryLanguage() {
-		String botReply = "{" + JnJsonInstantMessengerFields.botReply + "}";
-		CcpJsonRepresentation portuguese = getStepFlowMessage(JnLanguage.portuguese, botReply);
-		CcpJsonRepresentation english = getStepFlowMessage(JnLanguage.english, botReply);
-		CcpJsonRepresentation spanish = getStepFlowMessage(JnLanguage.spanish, botReply);
-		CcpJsonRepresentation[] botReplyInEveryLanguage = {portuguese, english, spanish};
+		CcpJsonRepresentation[] botReplyInEveryLanguage = getFieldsInEveryLanguage(JnJsonInstantMessengerFields.botReply);
 		return botReplyInEveryLanguage;
+	}
+
+	/**
+	 * The flow messages made of the values of the given fields, one after the other, whatever the language (since
+	 * 2026-12-02): {@code botReply} followed by a text the engine of an earlier step left in the session, for instance.
+	 * @param fields the fields whose values make the message, in this order
+	 * @return the message in every language
+	 */
+	public static CcpJsonRepresentation[] getFieldsInEveryLanguage(CcpJsonFieldName... fields) {
+		String template = getTemplateOfTheFields(fields);
+		CcpJsonRepresentation portuguese = getStepFlowMessage(JnLanguage.portuguese, template);
+		CcpJsonRepresentation english = getStepFlowMessage(JnLanguage.english, template);
+		CcpJsonRepresentation spanish = getStepFlowMessage(JnLanguage.spanish, template);
+		CcpJsonRepresentation[] fieldsInEveryLanguage = {portuguese, english, spanish};
+		return fieldsInEveryLanguage;
+	}
+
+	/**
+	 * The template of a message made of the values of the given fields, one after the other ({@code {botReply}}, for
+	 * instance).
+	 * @param fields the fields, in this order
+	 * @return the template
+	 */
+	public static String getTemplateOfTheFields(CcpJsonFieldName... fields) {
+		String opening = TemplateMarks.OPENING.getValue();
+		String closing = TemplateMarks.CLOSING.getValue();
+		StringBuilder template = new StringBuilder();
+		for (CcpJsonFieldName field : fields) {
+			String fieldName = field.getValue();
+			template.append(opening).append(fieldName).append(closing);
+		}
+		String templateOfTheFields = template.toString();
+		return templateOfTheFields;
+	}
+
+	/** The marks of a field in a template. */
+	enum TemplateMarks implements CcpJsonFieldName {
+		/** Opens the name of a field. */
+		OPENING { public String getValue() { return "{"; } },
+		/** Closes the name of a field. */
+		CLOSING { public String getValue() { return "}"; } },
 	}
 }
