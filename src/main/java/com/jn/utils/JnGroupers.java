@@ -1,6 +1,7 @@
 package com.jn.utils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -184,15 +185,16 @@ public final class JnGroupers {
 			}
 		},
 		/**
-		 * As {@code incrementCounter}, but the key is chosen by the group itself: {@code preferredKey} when it is already a
-		 * key of the text (even at 0), otherwise each key of {@code otherKeys}. The group, not the caller, decides, so a key
-		 * replaced at the same moment ({@code replaceCounterKeys}) never splits a counter: the database runs one script
-		 * after the other.
+		 * As {@code incrementCounter}, but for each item of {@code keyGroups} the key is chosen by the group itself: its
+		 * {@code preferredKey} when it is already a key of the text (even at 0), otherwise each key of its
+		 * {@code otherKeys}. The group, not the caller, decides, so a key replaced at the same moment
+		 * ({@code replaceCounterKeys}) never splits a counter: the database runs one script after the other.
 		 */
 		incrementPreferredCounter {
 			public String getValue() {
 				return "String counters = ctx._source.child[0]; "
-						+ "def keys = counters.indexOf('\"' + params.preferredKey + '\":') >= 0 ? [params.preferredKey] : params.otherKeys; "
+						+ "for (def keyGroup : params.keyGroups) { "
+						+ "def keys = counters.indexOf('\"' + keyGroup.preferredKey + '\":') >= 0 ? [keyGroup.preferredKey] : keyGroup.otherKeys; "
 						+ "for (def counterKey : keys) { "
 						+ "String key = '\"' + counterKey + '\":'; "
 						+ "int keyStart = counters.indexOf(key); "
@@ -205,7 +207,7 @@ public final class JnGroupers {
 						+ "int countEnd = countStart; "
 						+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
 						+ "int count = Integer.parseInt(counters.substring(countStart, countEnd)); "
-						+ "counters = counters.substring(0, countStart) + (count + 1) + counters.substring(countEnd); } } "
+						+ "counters = counters.substring(0, countStart) + (count + 1) + counters.substring(countEnd); } } } "
 						+ "ctx._source.child[0] = counters; "
 						+ "ctx._source.parentJson = params.parentJson;";
 			}
@@ -250,9 +252,11 @@ public final class JnGroupers {
 						+ "ctx._source.parentJson = params.parentJson; }";
 			}
 		},
-		/** Parameter: the key counted when it is already in the group ({@code incrementPreferredCounter}). */
+		/** Parameter: the items of {@code incrementPreferredCounter}, each one a {@code preferredKey} and its {@code otherKeys}. */
+		keyGroups,
+		/** Field of an item of {@code keyGroups}: the key counted when it is already in the group. */
 		preferredKey,
-		/** Parameter: the keys counted when {@code preferredKey} is not in the group. */
+		/** Field of an item of {@code keyGroups}: the keys counted when {@code preferredKey} is not in the group. */
 		otherKeys,
 		/** Parameter: the keys that leave the group ({@code replaceCounterKeys}). */
 		fromKeys,
@@ -591,13 +595,46 @@ public final class JnGroupers {
 	 * @param parents the values of each parent, by parent id
 	 */
 	public static void incrementPreferredCounter(CcpEntity grouper, String parentName, String childName, String preferredKey, List<String> otherKeys, Map<String, CcpJsonRepresentation> parents) {
-		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON
-				.put(Scripts.preferredKey, preferredKey)
-				.put(Scripts.otherKeys, otherKeys);
+		CcpJsonRepresentation keyGroup = getKeyGroup(preferredKey, otherKeys);
+		List<CcpJsonRepresentation> keyGroups = Arrays.asList(keyGroup);
+		incrementPreferredCounters(grouper, parentName, childName, keyGroups, parents);
+	}
+
+	/**
+	 * As {@link #incrementPreferredCounter}, for several items at once, in a single script per group: each item of
+	 * {@code keyGroups} (made by {@link #getKeyGroup}) adds 1 to its preferred key, when it is in the group, or to each of
+	 * its other keys. Nothing is written when there is no item.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted record
+	 * @param keyGroups the items, each one a preferred key and its other keys
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void incrementPreferredCounters(CcpEntity grouper, String parentName, String childName, List<CcpJsonRepresentation> keyGroups, Map<String, CcpJsonRepresentation> parents) {
+		boolean noItem = keyGroups.isEmpty();
+
+		if(noItem) {
+			return;
+		}
+
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON.put(Scripts.keyGroups, keyGroups);
 		Set<String> parentIdsSet = parents.keySet();
 		List<String> parentIds = new ArrayList<>(parentIdsSet);
 		JnGroupersCountersItem itemOfTheParent = new JnGroupersCountersItem(grouper, parentName, childName, Scripts.incrementPreferredCounter, params, parents);
 		writeGroups(parentIds, itemOfTheParent);
+	}
+
+	/**
+	 * An item of {@link #incrementPreferredCounters}.
+	 * @param preferredKey the key counted when it is in the group
+	 * @param otherKeys the keys counted otherwise
+	 * @return the item
+	 */
+	public static CcpJsonRepresentation getKeyGroup(String preferredKey, List<String> otherKeys) {
+		CcpJsonRepresentation keyGroup = CcpOtherConstants.EMPTY_JSON
+				.put(Scripts.preferredKey, preferredKey)
+				.put(Scripts.otherKeys, otherKeys);
+		return keyGroup;
 	}
 
 	/**
