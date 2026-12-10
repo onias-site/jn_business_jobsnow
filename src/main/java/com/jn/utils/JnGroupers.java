@@ -185,22 +185,25 @@ public final class JnGroupers {
 			}
 		},
 		/**
-		 * As {@code incrementCounter}, but for each item of {@code keyGroups} the key is chosen by the group itself: its
-		 * {@code preferredKey} when it is already an active key (even at 0), otherwise each key of its {@code otherKeys}; a
-		 * key of the inactive part ({@code child[1]}, see {@code deactivateCounterKeys}) is not counted, and an item whose
-		 * preferred key is inactive counts nothing. The group, not the caller, decides, so a key replaced, deactivated or
-		 * reactivated at the same moment never splits a counter: the database runs one script after the other.
+		 * As {@code incrementCounter}, but each item of {@code keyGroups} adds 1 to its {@code preferredKey}, which first
+		 * takes over the active counters of its {@code otherKeys} (the keys that stand for the same record, which leave
+		 * the active part): the counter of the key is the greatest of them plus 1, since they count the same records. An
+		 * item with any key in the inactive part ({@code child[1]}, see {@code deactivateCounterKeys}) counts nothing.
+		 * The caller chooses the key (since 2026-12-10, so that a group created at the turn of a period counts under the
+		 * right key at once); a key replaced at the same moment by another script is taken over by the next counting.
 		 */
 		incrementPreferredCounter {
 			public String getValue() {
 				return TWO_SIDED_COUNTERS_FUNCTIONS
 						+ READ_BOTH_SIDES
 						+ "for (def keyGroup : params.keyGroups) { "
-						+ "if (inactive.containsKey(keyGroup.preferredKey)) { continue; } "
-						+ "def keys = active.containsKey(keyGroup.preferredKey) ? [keyGroup.preferredKey] : keyGroup.otherKeys; "
-						+ "for (def key : keys) { "
-						+ "if (inactive.containsKey(key)) { continue; } "
-						+ "active.put(key, countOf(active, key) + 1); } } "
+						+ "boolean anyInactive = inactive.containsKey(keyGroup.preferredKey); "
+						+ "for (def otherKey : keyGroup.otherKeys) { if (inactive.containsKey(otherKey)) { anyInactive = true; } } "
+						+ "if (anyInactive) { continue; } "
+						+ "int count = countOf(active, keyGroup.preferredKey); "
+						+ "for (def otherKey : keyGroup.otherKeys) { "
+						+ "if (active.containsKey(otherKey)) { count = (int) Math.max(count, (int) active.remove(otherKey)); } } "
+						+ "active.put(keyGroup.preferredKey, count + 1); } "
 						+ WRITE_BOTH_SIDES;
 			}
 		},
@@ -276,9 +279,9 @@ public final class JnGroupers {
 		},
 		/** Parameter: the items of {@code incrementPreferredCounter}, each one a {@code preferredKey} and its {@code otherKeys}. */
 		keyGroups,
-		/** Field of an item of {@code keyGroups}: the key counted when it is already in the group. */
+		/** Field of an item of {@code keyGroups}: the key counted. */
 		preferredKey,
-		/** Field of an item of {@code keyGroups}: the keys counted when {@code preferredKey} is not in the group. */
+		/** Field of an item of {@code keyGroups}: the keys of the same record, whose counters {@code preferredKey} takes over. */
 		otherKeys,
 		/** Parameter: the keys that leave the group ({@code replaceCounterKeys}). */
 		fromKeys,
@@ -669,15 +672,15 @@ public final class JnGroupers {
 	}
 
 	/**
-	 * Adds 1, in the group of counters of each parent, to the counter of {@code preferredKey} when it is already a key of
-	 * the group, otherwise to the counter of each key of {@code otherKeys}; the group decides, atomically, so a key
-	 * replaced at the same moment by {@link #replaceCounterKeys} never splits a counter. A group that does not exist yet is
-	 * created with the counters of {@code otherKeys} at 1.
+	 * Adds 1, in the group of counters of each parent, to the counter of {@code preferredKey}, which first takes over the
+	 * counters of {@code otherKeys} (the keys of the same record, which leave the group): the greatest of them plus 1,
+	 * atomically. Nothing is counted when any of the keys is in the inactive part. A group that does not exist yet is
+	 * created with the counter of {@code preferredKey} at 1.
 	 * @param grouper the side of the grouper (main or twin)
 	 * @param parentName the kind of group
 	 * @param childName the name of the entity of the counted record
-	 * @param preferredKey the key counted when it is in the group
-	 * @param otherKeys the keys counted otherwise
+	 * @param preferredKey the key counted
+	 * @param otherKeys the keys of the same record, taken over by {@code preferredKey}
 	 * @param parents the values of each parent, by parent id
 	 */
 	public static void incrementPreferredCounter(CcpEntity grouper, String parentName, String childName, String preferredKey, List<String> otherKeys, Map<String, CcpJsonRepresentation> parents) {
@@ -688,8 +691,8 @@ public final class JnGroupers {
 
 	/**
 	 * As {@link #incrementPreferredCounter}, for several items at once, in a single script per group: each item of
-	 * {@code keyGroups} (made by {@link #getKeyGroup}) adds 1 to its preferred key, when it is in the group, or to each of
-	 * its other keys. Nothing is written when there is no item.
+	 * {@code keyGroups} (made by {@link #getKeyGroup}) adds 1 to its preferred key, which takes over the counters of its
+	 * other keys. Nothing is written when there is no item.
 	 * @param grouper the side of the grouper (main or twin)
 	 * @param parentName the kind of group
 	 * @param childName the name of the entity of the counted record
@@ -712,8 +715,8 @@ public final class JnGroupers {
 
 	/**
 	 * An item of {@link #incrementPreferredCounters}.
-	 * @param preferredKey the key counted when it is in the group
-	 * @param otherKeys the keys counted otherwise
+	 * @param preferredKey the key counted
+	 * @param otherKeys the keys of the same record, taken over by {@code preferredKey}
 	 * @return the item
 	 */
 	public static CcpJsonRepresentation getKeyGroup(String preferredKey, List<String> otherKeys) {
