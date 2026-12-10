@@ -186,70 +186,92 @@ public final class JnGroupers {
 		},
 		/**
 		 * As {@code incrementCounter}, but for each item of {@code keyGroups} the key is chosen by the group itself: its
-		 * {@code preferredKey} when it is already a key of the text (even at 0), otherwise each key of its
-		 * {@code otherKeys}. The group, not the caller, decides, so a key replaced at the same moment
-		 * ({@code replaceCounterKeys}) never splits a counter: the database runs one script after the other.
+		 * {@code preferredKey} when it is already an active key (even at 0), otherwise each key of its {@code otherKeys}; a
+		 * key of the inactive part ({@code child[1]}, see {@code deactivateCounterKeys}) is not counted, and an item whose
+		 * preferred key is inactive counts nothing. The group, not the caller, decides, so a key replaced, deactivated or
+		 * reactivated at the same moment never splits a counter: the database runs one script after the other.
 		 */
 		incrementPreferredCounter {
 			public String getValue() {
-				return "String counters = ctx._source.child[0]; "
+				return TWO_SIDED_COUNTERS_FUNCTIONS
+						+ READ_BOTH_SIDES
 						+ "for (def keyGroup : params.keyGroups) { "
-						+ "def keys = counters.indexOf('\"' + keyGroup.preferredKey + '\":') >= 0 ? [keyGroup.preferredKey] : keyGroup.otherKeys; "
-						+ "for (def counterKey : keys) { "
-						+ "String key = '\"' + counterKey + '\":'; "
-						+ "int keyStart = counters.indexOf(key); "
-						+ "if (keyStart < 0) { "
-						+ "String separator = counters.length() > 2 ? ',' : ''; "
-						+ "counters = counters.substring(0, counters.length() - 1) + separator + key + '1}'; "
-						+ "ctx._source.childCount = ctx._source.childCount + 1; } "
-						+ "else { "
-						+ "int countStart = keyStart + key.length(); "
-						+ "int countEnd = countStart; "
-						+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
-						+ "int count = Integer.parseInt(counters.substring(countStart, countEnd)); "
-						+ "counters = counters.substring(0, countStart) + (count + 1) + counters.substring(countEnd); } } } "
-						+ "ctx._source.child[0] = counters; "
-						+ "ctx._source.parentJson = params.parentJson;";
+						+ "if (inactive.containsKey(keyGroup.preferredKey)) { continue; } "
+						+ "def keys = active.containsKey(keyGroup.preferredKey) ? [keyGroup.preferredKey] : keyGroup.otherKeys; "
+						+ "for (def key : keys) { "
+						+ "if (inactive.containsKey(key)) { continue; } "
+						+ "active.put(key, countOf(active, key) + 1); } } "
+						+ WRITE_BOTH_SIDES;
 			}
 		},
 		/**
-		 * Replaces, in the only child of the group, the keys of {@code fromKeys} by the keys of {@code toKeys}: each key of
-		 * {@code toKeys} gets the greatest of its own counter and the counters of {@code fromKeys} (the keys count the same
-		 * records, so they are not added up), and the keys of {@code fromKeys} leave the text. With {@code keepZero}, a key
-		 * of {@code toKeys} enters even at 0 and the group is created when it does not exist; without it, a key at 0 does
-		 * not enter and nothing changes when no key of {@code fromKeys} is in the text. {@code childCount} is the number of
-		 * keys. Painless does not parse JSON, so the text is read as {@code addToCounters} reads it.
+		 * Replaces the keys of {@code fromKeys} by the keys of {@code toKeys}: each key of {@code toKeys} gets the greatest
+		 * of its own counter and the counters of {@code fromKeys} (the keys count the same records, so they are not added
+		 * up), and the keys of {@code fromKeys} leave. With {@code keepZero} (a key that stands for others goes in), the
+		 * replacement happens in the inactive part when some key of {@code fromKeys} is there, otherwise in the active part,
+		 * where a key of {@code toKeys} enters even at 0 (the group is created when it does not exist). Without it (the key
+		 * goes out), the replacement happens in both parts, a key at 0 does not enter and nothing changes when no key of
+		 * {@code fromKeys} is in the group. {@code childCount} is the number of active keys.
 		 */
 		replaceCounterKeys {
 			public String getValue() {
-				return "String counters = ctx._source.child[0]; "
-						+ "Map countByKey = new LinkedHashMap(); "
-						+ "int keyStart = counters.indexOf('\"'); "
-						+ "while (keyStart >= 0) { "
-						+ "int keyEnd = counters.indexOf('\"', keyStart + 1); "
-						+ "int countStart = keyEnd + 2; "
-						+ "int countEnd = countStart; "
-						+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
-						+ "countByKey.put(counters.substring(keyStart + 1, keyEnd), Integer.parseInt(counters.substring(countStart, countEnd))); "
-						+ "keyStart = counters.indexOf('\"', countEnd); } "
-						+ "boolean found = false; "
-						+ "int replacedCount = 0; "
-						+ "for (def fromKey : params.fromKeys) { "
-						+ "if (countByKey.containsKey(fromKey)) { found = true; replacedCount = (int) Math.max(replacedCount, (int) countByKey.remove(fromKey)); } } "
-						+ "if (found == false && params.keepZero == false) { ctx.op = 'none'; } "
+				return TWO_SIDED_COUNTERS_FUNCTIONS
+						+ READ_BOTH_SIDES
+						+ "boolean changed = false; "
+						+ "if (params.keepZero) { "
+						+ "boolean inInactive = false; "
+						+ "for (def fromKey : params.fromKeys) { if (inactive.containsKey(fromKey)) { inInactive = true; } } "
+						+ "if (inInactive) { changed = replaceIn(inactive, params.fromKeys, params.toKeys, true); } "
+						+ "else { changed = replaceIn(active, params.fromKeys, params.toKeys, true); } } "
 						+ "else { "
-						+ "for (def toKey : params.toKeys) { "
-						+ "int current = countByKey.containsKey(toKey) ? (int) countByKey.get(toKey) : 0; "
-						+ "int kept = (int) Math.max(current, replacedCount); "
-						+ "if (kept > 0 || params.keepZero) { countByKey.put(toKey, kept); } } "
-						+ "StringBuilder newCounters = new StringBuilder('{'); "
-						+ "for (def counter : countByKey.entrySet()) { "
-						+ "if (newCounters.length() > 1) { newCounters.append(','); } "
-						+ "newCounters.append('\"').append(counter.getKey()).append('\":').append(counter.getValue()); } "
-						+ "newCounters.append('}'); "
-						+ "ctx._source.child[0] = newCounters.toString(); "
-						+ "ctx._source.childCount = countByKey.size(); "
-						+ "ctx._source.parentJson = params.parentJson; }";
+						+ "boolean changedTheActive = replaceIn(active, params.fromKeys, params.toKeys, false); "
+						+ "boolean changedTheInactive = replaceIn(inactive, params.fromKeys, params.toKeys, false); "
+						+ "changed = changedTheActive || changedTheInactive; } "
+						+ "if (changed == false) { ctx.op = 'none'; } "
+						+ "else { " + WRITE_BOTH_SIDES + " }";
+			}
+		},
+		/**
+		 * Takes the keys of {@code keys} out of the active part of the group to its inactive part ({@code child[1]}), with
+		 * their counters: they stop counting and are not read with the active ones. When none of them ends in the inactive
+		 * part (the record never counted), {@code tombstoneKey} enters it at 0, so that the record does not start counting
+		 * while it is inactive. The group is created when it does not exist.
+		 */
+		deactivateCounterKeys {
+			public String getValue() {
+				return TWO_SIDED_COUNTERS_FUNCTIONS
+						+ READ_BOTH_SIDES
+						+ "moveKeys(active, inactive, params.keys); "
+						+ "boolean anyInactive = false; "
+						+ "for (def key : params.keys) { if (inactive.containsKey(key)) { anyInactive = true; } } "
+						+ "if (anyInactive == false) { inactive.put(params.tombstoneKey, 0); } "
+						+ WRITE_BOTH_SIDES;
+			}
+		},
+		/**
+		 * Brings the keys of {@code keys} back from the inactive part of the group to the active part, with their counters
+		 * (the greatest, when the key is in both): they count again. Nothing changes when none of them is inactive.
+		 */
+		reactivateCounterKeys {
+			public String getValue() {
+				return TWO_SIDED_COUNTERS_FUNCTIONS
+						+ READ_BOTH_SIDES
+						+ "boolean moved = moveKeys(inactive, active, params.keys); "
+						+ "if (moved == false) { ctx.op = 'none'; } "
+						+ "else { " + WRITE_BOTH_SIDES + " }";
+			}
+		},
+		/** Takes the keys of {@code keys} out of both parts of the group. Nothing changes when none of them is there. */
+		removeCounterKeys {
+			public String getValue() {
+				return TWO_SIDED_COUNTERS_FUNCTIONS
+						+ READ_BOTH_SIDES
+						+ "boolean removed = false; "
+						+ "for (def key : params.keys) { "
+						+ "if (active.remove(key) != null) { removed = true; } "
+						+ "if (inactive.remove(key) != null) { removed = true; } } "
+						+ "if (removed == false) { ctx.op = 'none'; } "
+						+ "else { " + WRITE_BOTH_SIDES + " }";
 			}
 		},
 		/** Parameter: the items of {@code incrementPreferredCounter}, each one a {@code preferredKey} and its {@code otherKeys}. */
@@ -264,6 +286,10 @@ public final class JnGroupers {
 		toKeys,
 		/** Parameter: whether a key of {@code toKeys} enters at 0 and the group is created when it does not exist. */
 		keepZero,
+		/** Parameter: the keys deactivated, reactivated or removed. */
+		keys,
+		/** Parameter: the key that enters the inactive part at 0 when none of {@code keys} is there. */
+		tombstoneKey,
 		/** Parameter: the id of the child being added or removed. */
 		childId,
 		/** Parameter: the ids of the children being added or removed. */
@@ -279,6 +305,66 @@ public final class JnGroupers {
 		/** Parameter: the values the parent id came from. */
 		parentJson,
 	}
+
+	/**
+	 * Painless functions of the scripts over a group of counters with two parts: {@code child[0]}, the active counters, the
+	 * only ones read ({@link #getCounters}), and {@code child[1]}, the inactive ones (the records that stopped counting).
+	 * Painless does not parse JSON, so each text is read as text: each key is between quotes (a key holds no quote) and its
+	 * counter is the digits after {@code "key":}. Declared at the start of each script, as Painless requires.
+	 */
+	private static final String TWO_SIDED_COUNTERS_FUNCTIONS =
+			"Map parseCounters(def text) { "
+			+ "Map countByKey = new LinkedHashMap(); "
+			+ "if (text == null) { return countByKey; } "
+			+ "String counters = text; "
+			+ "int keyStart = counters.indexOf('\"'); "
+			+ "while (keyStart >= 0) { "
+			+ "int keyEnd = counters.indexOf('\"', keyStart + 1); "
+			+ "int countStart = keyEnd + 2; "
+			+ "int countEnd = countStart; "
+			+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
+			+ "countByKey.put(counters.substring(keyStart + 1, keyEnd), Integer.parseInt(counters.substring(countStart, countEnd))); "
+			+ "keyStart = counters.indexOf('\"', countEnd); } "
+			+ "return countByKey; } "
+			+ "String writeCounters(Map countByKey) { "
+			+ "StringBuilder text = new StringBuilder('{'); "
+			+ "for (def counter : countByKey.entrySet()) { "
+			+ "if (text.length() > 1) { text.append(','); } "
+			+ "text.append('\"').append(counter.getKey()).append('\":').append(counter.getValue()); } "
+			+ "text.append('}'); "
+			+ "return text.toString(); } "
+			+ "int countOf(Map countByKey, def key) { return countByKey.containsKey(key) ? (int) countByKey.get(key) : 0; } "
+			+ "boolean replaceIn(Map countByKey, def fromKeys, def toKeys, boolean keepZero) { "
+			+ "boolean found = false; "
+			+ "int replaced = 0; "
+			+ "for (def fromKey : fromKeys) { "
+			+ "if (countByKey.containsKey(fromKey)) { found = true; replaced = (int) Math.max(replaced, (int) countByKey.remove(fromKey)); } } "
+			+ "if (found == false && keepZero == false) { return false; } "
+			+ "for (def toKey : toKeys) { "
+			+ "int kept = (int) Math.max(countOf(countByKey, toKey), replaced); "
+			+ "if (kept > 0 || keepZero) { countByKey.put(toKey, kept); } } "
+			+ "return true; } "
+			+ "boolean moveKeys(Map from, Map to, def keys) { "
+			+ "boolean moved = false; "
+			+ "for (def key : keys) { "
+			+ "if (from.containsKey(key)) { int count = (int) from.remove(key); to.put(key, (int) Math.max(countOf(to, key), count)); moved = true; } } "
+			+ "return moved; } ";
+
+	/** Start of the body of the scripts with two parts: both parts of the group, parsed. */
+	private static final String READ_BOTH_SIDES =
+			"Map active = parseCounters(ctx._source.child[0]); "
+			+ "Map inactive = parseCounters(ctx._source.child.size() > 1 ? ctx._source.child[1] : null); ";
+
+	/**
+	 * End of the body of the scripts with two parts: both parts written back (the inactive one only when it exists or
+	 * has keys), {@code childCount} as the number of active keys, and the parent values.
+	 */
+	private static final String WRITE_BOTH_SIDES =
+			"ctx._source.child[0] = writeCounters(active); "
+			+ "if (ctx._source.child.size() > 1) { ctx._source.child[1] = writeCounters(inactive); } "
+			+ "else if (inactive.isEmpty() == false) { ctx._source.child.add(writeCounters(inactive)); } "
+			+ "ctx._source.childCount = active.size(); "
+			+ "ctx._source.parentJson = params.parentJson;";
 
 	/** How many groups are written at a time. */
 	static final int BULK_SIZE = 1_000;
@@ -705,6 +791,67 @@ public final class JnGroupers {
 	public static void removeChildByKeys(CcpEntity grouper, String parentName, String childName, List<String> childKeys, List<String> parentIds) {
 		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON.put(Scripts.childKeys, childKeys);
 		JnGroupersRemoveChildItem itemOfTheParent = new JnGroupersRemoveChildItem(grouper, parentName, childName, Scripts.removeChildByKeys, params);
+		writeGroups(parentIds, itemOfTheParent);
+	}
+
+	/**
+	 * Takes the keys out of the active part of the group of counters of each parent to its inactive part, with their
+	 * counters: they stop counting ({@link #incrementPreferredCounters} skips them) and are not read. When none of them ends
+	 * in the inactive part, {@code tombstoneKey} enters it at 0. A group that does not exist is created.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param keys the keys of the record that stops counting
+	 * @param tombstoneKey the key kept at 0 when the record never counted
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void deactivateCounterKeys(CcpEntity grouper, String parentName, String childName, List<String> keys, String tombstoneKey, Map<String, CcpJsonRepresentation> parents) {
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON
+				.put(Scripts.keys, keys)
+				.put(Scripts.tombstoneKey, tombstoneKey);
+		writeTheCounters(grouper, parentName, childName, Scripts.deactivateCounterKeys, params, parents);
+	}
+
+	/**
+	 * Brings the keys back from the inactive part of the group of counters of each parent to the active part, with their
+	 * counters: they count again. A group with none of them inactive is left as it is.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param keys the keys of the record that counts again
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void reactivateCounterKeys(CcpEntity grouper, String parentName, String childName, List<String> keys, Map<String, CcpJsonRepresentation> parents) {
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON.put(Scripts.keys, keys);
+		writeTheCounters(grouper, parentName, childName, Scripts.reactivateCounterKeys, params, parents);
+	}
+
+	/**
+	 * Takes the keys out of both parts of the group of counters of each parent. A group with none of them is left as it is.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param keys the keys of the record that goes away
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void removeCounterKeys(CcpEntity grouper, String parentName, String childName, List<String> keys, Map<String, CcpJsonRepresentation> parents) {
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON.put(Scripts.keys, keys);
+		writeTheCounters(grouper, parentName, childName, Scripts.removeCounterKeys, params, parents);
+	}
+
+	/**
+	 * Runs a script of the groups of counters with two parts over the group of each parent.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param script the script
+	 * @param params the parameters of the script without the parent values
+	 * @param parents the values of each parent, by parent id
+	 */
+	private static void writeTheCounters(CcpEntity grouper, String parentName, String childName, Scripts script, CcpJsonRepresentation params, Map<String, CcpJsonRepresentation> parents) {
+		Set<String> parentIdsSet = parents.keySet();
+		List<String> parentIds = new ArrayList<>(parentIdsSet);
+		JnGroupersCountersItem itemOfTheParent = new JnGroupersCountersItem(grouper, parentName, childName, script, params, parents);
 		writeGroups(parentIds, itemOfTheParent);
 	}
 
