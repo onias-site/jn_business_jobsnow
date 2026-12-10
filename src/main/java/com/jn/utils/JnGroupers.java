@@ -183,6 +183,83 @@ public final class JnGroupers {
 						+ "ctx._source.parentJson = params.parentJson; }";
 			}
 		},
+		/**
+		 * As {@code incrementCounter}, but the key is chosen by the group itself: {@code preferredKey} when it is already a
+		 * key of the text (even at 0), otherwise each key of {@code otherKeys}. The group, not the caller, decides, so a key
+		 * replaced at the same moment ({@code replaceCounterKeys}) never splits a counter: the database runs one script
+		 * after the other.
+		 */
+		incrementPreferredCounter {
+			public String getValue() {
+				return "String counters = ctx._source.child[0]; "
+						+ "def keys = counters.indexOf('\"' + params.preferredKey + '\":') >= 0 ? [params.preferredKey] : params.otherKeys; "
+						+ "for (def counterKey : keys) { "
+						+ "String key = '\"' + counterKey + '\":'; "
+						+ "int keyStart = counters.indexOf(key); "
+						+ "if (keyStart < 0) { "
+						+ "String separator = counters.length() > 2 ? ',' : ''; "
+						+ "counters = counters.substring(0, counters.length() - 1) + separator + key + '1}'; "
+						+ "ctx._source.childCount = ctx._source.childCount + 1; } "
+						+ "else { "
+						+ "int countStart = keyStart + key.length(); "
+						+ "int countEnd = countStart; "
+						+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
+						+ "int count = Integer.parseInt(counters.substring(countStart, countEnd)); "
+						+ "counters = counters.substring(0, countStart) + (count + 1) + counters.substring(countEnd); } } "
+						+ "ctx._source.child[0] = counters; "
+						+ "ctx._source.parentJson = params.parentJson;";
+			}
+		},
+		/**
+		 * Replaces, in the only child of the group, the keys of {@code fromKeys} by the keys of {@code toKeys}: each key of
+		 * {@code toKeys} gets the greatest of its own counter and the counters of {@code fromKeys} (the keys count the same
+		 * records, so they are not added up), and the keys of {@code fromKeys} leave the text. With {@code keepZero}, a key
+		 * of {@code toKeys} enters even at 0 and the group is created when it does not exist; without it, a key at 0 does
+		 * not enter and nothing changes when no key of {@code fromKeys} is in the text. {@code childCount} is the number of
+		 * keys. Painless does not parse JSON, so the text is read as {@code addToCounters} reads it.
+		 */
+		replaceCounterKeys {
+			public String getValue() {
+				return "String counters = ctx._source.child[0]; "
+						+ "Map countByKey = new LinkedHashMap(); "
+						+ "int keyStart = counters.indexOf('\"'); "
+						+ "while (keyStart >= 0) { "
+						+ "int keyEnd = counters.indexOf('\"', keyStart + 1); "
+						+ "int countStart = keyEnd + 2; "
+						+ "int countEnd = countStart; "
+						+ "while (countEnd < counters.length() && Character.isDigit(counters.charAt(countEnd))) { countEnd++; } "
+						+ "countByKey.put(counters.substring(keyStart + 1, keyEnd), Integer.parseInt(counters.substring(countStart, countEnd))); "
+						+ "keyStart = counters.indexOf('\"', countEnd); } "
+						+ "boolean found = false; "
+						+ "int replacedCount = 0; "
+						+ "for (def fromKey : params.fromKeys) { "
+						+ "if (countByKey.containsKey(fromKey)) { found = true; replacedCount = (int) Math.max(replacedCount, (int) countByKey.remove(fromKey)); } } "
+						+ "if (found == false && params.keepZero == false) { ctx.op = 'none'; } "
+						+ "else { "
+						+ "for (def toKey : params.toKeys) { "
+						+ "int current = countByKey.containsKey(toKey) ? (int) countByKey.get(toKey) : 0; "
+						+ "int kept = (int) Math.max(current, replacedCount); "
+						+ "if (kept > 0 || params.keepZero) { countByKey.put(toKey, kept); } } "
+						+ "StringBuilder newCounters = new StringBuilder('{'); "
+						+ "for (def counter : countByKey.entrySet()) { "
+						+ "if (newCounters.length() > 1) { newCounters.append(','); } "
+						+ "newCounters.append('\"').append(counter.getKey()).append('\":').append(counter.getValue()); } "
+						+ "newCounters.append('}'); "
+						+ "ctx._source.child[0] = newCounters.toString(); "
+						+ "ctx._source.childCount = countByKey.size(); "
+						+ "ctx._source.parentJson = params.parentJson; }";
+			}
+		},
+		/** Parameter: the key counted when it is already in the group ({@code incrementPreferredCounter}). */
+		preferredKey,
+		/** Parameter: the keys counted when {@code preferredKey} is not in the group. */
+		otherKeys,
+		/** Parameter: the keys that leave the group ({@code replaceCounterKeys}). */
+		fromKeys,
+		/** Parameter: the keys that take the place of {@code fromKeys}. */
+		toKeys,
+		/** Parameter: whether a key of {@code toKeys} enters at 0 and the group is created when it does not exist. */
+		keepZero,
 		/** Parameter: the id of the child being added or removed. */
 		childId,
 		/** Parameter: the ids of the children being added or removed. */
@@ -498,6 +575,52 @@ public final class JnGroupers {
 		Set<String> parentIdsSet = deltasByParentId.keySet();
 		List<String> parentIds = new ArrayList<>(parentIdsSet);
 		JnGroupersAddToCountersItem itemOfTheParent = new JnGroupersAddToCountersItem(grouper, parentName, childName, deltasByParentId, parents);
+		writeGroups(parentIds, itemOfTheParent);
+	}
+
+	/**
+	 * Adds 1, in the group of counters of each parent, to the counter of {@code preferredKey} when it is already a key of
+	 * the group, otherwise to the counter of each key of {@code otherKeys}; the group decides, atomically, so a key
+	 * replaced at the same moment by {@link #replaceCounterKeys} never splits a counter. A group that does not exist yet is
+	 * created with the counters of {@code otherKeys} at 1.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted record
+	 * @param preferredKey the key counted when it is in the group
+	 * @param otherKeys the keys counted otherwise
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void incrementPreferredCounter(CcpEntity grouper, String parentName, String childName, String preferredKey, List<String> otherKeys, Map<String, CcpJsonRepresentation> parents) {
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON
+				.put(Scripts.preferredKey, preferredKey)
+				.put(Scripts.otherKeys, otherKeys);
+		Set<String> parentIdsSet = parents.keySet();
+		List<String> parentIds = new ArrayList<>(parentIdsSet);
+		JnGroupersCountersItem itemOfTheParent = new JnGroupersCountersItem(grouper, parentName, childName, Scripts.incrementPreferredCounter, params, parents);
+		writeGroups(parentIds, itemOfTheParent);
+	}
+
+	/**
+	 * Replaces, in the group of counters of each parent, the keys of {@code fromKeys} by the keys of {@code toKeys}, each
+	 * one with the greatest counter among its own and the ones replaced (the keys count the same records). With
+	 * {@code keepZero}, the keys of {@code toKeys} enter even at 0 and a group that does not exist is created; without it,
+	 * a group with none of {@code fromKeys} is left as it is.
+	 * @param grouper the side of the grouper (main or twin)
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param fromKeys the keys that leave
+	 * @param toKeys the keys that take their place
+	 * @param keepZero whether the keys of {@code toKeys} enter at 0 and the group is created
+	 * @param parents the values of each parent, by parent id
+	 */
+	public static void replaceCounterKeys(CcpEntity grouper, String parentName, String childName, List<String> fromKeys, List<String> toKeys, boolean keepZero, Map<String, CcpJsonRepresentation> parents) {
+		CcpJsonRepresentation params = CcpOtherConstants.EMPTY_JSON
+				.put(Scripts.fromKeys, fromKeys)
+				.put(Scripts.toKeys, toKeys)
+				.put(Scripts.keepZero, keepZero);
+		Set<String> parentIdsSet = parents.keySet();
+		List<String> parentIds = new ArrayList<>(parentIdsSet);
+		JnGroupersCountersItem itemOfTheParent = new JnGroupersCountersItem(grouper, parentName, childName, Scripts.replaceCounterKeys, params, parents);
 		writeGroups(parentIds, itemOfTheParent);
 	}
 

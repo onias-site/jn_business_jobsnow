@@ -56,10 +56,6 @@ public class JnGrouperChildCounterEntityBeforeWrite extends CcpEntityDelegator {
 		CcpJsonRepresentation previousVersion = this.getPreviousVersion(json);
 		boolean inserted = this.entity.save(json);
 
-		Class<?> counterKeyClass = this.annotation.counterKeyClass();
-		CcpReflectionConstructorDecorator counterKeyConstructor = new CcpReflectionConstructorDecorator(counterKeyClass);
-		Function<CcpJsonRepresentation, String> counterKeyProducer = counterKeyConstructor.newInstance();
-		String counterKey = counterKeyProducer.apply(json);
 		CcpEntityMetaData entityDetails = this.getEntityMetaData();
 		Class<?>[] parentClasses = this.annotation.value();
 		List<JnEntityGrouperParents> allParents = JnEntityGrouperParents.getAll(parentClasses, entityDetails.configurationClass);
@@ -67,9 +63,36 @@ public class JnGrouperChildCounterEntityBeforeWrite extends CcpEntityDelegator {
 		for (JnEntityGrouperParents parents : allParents) {
 			Map<String, CcpJsonRepresentation> newParents = getNewParents(parents, json, previousVersion);
 			String parentName = parents.getParentName();
-			JnGroupers.incrementCounter(grouper, parentName, entityDetails.entityName, counterKey, newParents);
+			this.countTheRecord(grouper, parentName, entityDetails.entityName, json, newParents);
 		}
 		return inserted;
+	}
+
+	/**
+	 * Counts the record in the groups of the parents it entered with this write: 1 more for its key, produced by the
+	 * {@code counterKeyClass} as a {@code Function<CcpJsonRepresentation, String>}.
+	 * @param grouper the main side of the grouper
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted record
+	 * @param json the record, its fields not transformed yet
+	 * @param newParents the values of each parent the record entered, by parent id
+	 */
+	protected void countTheRecord(CcpEntity grouper, String parentName, String childName, CcpJsonRepresentation json, Map<String, CcpJsonRepresentation> newParents) {
+		Function<CcpJsonRepresentation, String> counterKeyProducer = this.getCounterKeyProducer();
+		String counterKey = counterKeyProducer.apply(json);
+		JnGroupers.incrementCounter(grouper, parentName, childName, counterKey, newParents);
+	}
+
+	/**
+	 * The producer of the keys of the counters, an instance of the {@code counterKeyClass} of the annotation.
+	 * @param <T> what the producer gives for each record: a key or, for a subclass, the keys
+	 * @return the producer
+	 */
+	protected <T> Function<CcpJsonRepresentation, T> getCounterKeyProducer() {
+		Class<?> counterKeyClass = this.annotation.counterKeyClass();
+		CcpReflectionConstructorDecorator counterKeyConstructor = new CcpReflectionConstructorDecorator(counterKeyClass);
+		Function<CcpJsonRepresentation, T> counterKeyProducer = counterKeyConstructor.newInstance();
+		return counterKeyProducer;
 	}
 
 	/**
