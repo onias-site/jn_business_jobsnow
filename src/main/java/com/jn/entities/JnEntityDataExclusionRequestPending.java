@@ -52,12 +52,15 @@ import com.jn.utils.JnLanguage;
  * Typing the token in the confirmation screen deletes the request, which moves it to the twin
  * {@code jn_data_exclusion_request_solved}, and then, in this order:
  * <ol>
- * <li>suppresses the e-mail in {@code jn_email_suppressed} ({@link JnBusinessSuppressTheEmailOfTheDataExclusion}): nothing
- * is sent to it anymore;</li>
  * <li>deletes the e-mail, main and twin sides, from every entity of jn whose only primary key field is {@code email}
- * ({@link JnBusinessDeleteTheDataOfTheEmailFromJn});</li>
+ * ({@link JnBusinessDeleteTheDataOfTheEmailFromJn}), each delete running the decorators and side effects of its entity
+ * (the groups of {@code jn_grouper} it leaves, the purge of its history, the messages of its after delete);</li>
  * <li>announces the exclusion to the other cost centers through {@code jn_write_event_subscribers}
- * ({@link JnBusinessPublishDataExclusionConfirmed}), which delete it from their own entities of the same kind.</li>
+ * ({@link JnBusinessPublishDataExclusionConfirmed}), which delete it from their own entities of the same kind (in the
+ * consumer the messages run in the same thread, so before the next step);</li>
+ * <li>suppresses the e-mail in {@code jn_email_suppressed} ({@link JnBusinessSuppressTheEmailOfTheDataExclusion}), last, so
+ * that the messages of the deletes (the e-mail of the resume deleted, for example) still reach it: from then on nothing
+ * is sent to it.</li>
  * </ol>
  * <p>
  * Configuration:
@@ -76,7 +79,7 @@ import com.jn.utils.JnLanguage;
 @CcpEntityDisposable(value = JnDisposableEntity.class, timeOption = CcpEntityExpurgableOptions.hourly)
 @CcpBeforeSaveFromMainEntity(execute = {JnBusinessGenerateTheDataExclusionToken.class, JnBusinessRefuseTheDataExclusionRequestAlreadyMade.class}, operationHandlers = {})
 @CcpAfterSaveFromMainEntitySendAnEmailMessageAndIfFailsThrowAnError(JnNotifyUserAboutDataExclusionToken.class)
-@CcpAfterDeleteFromMainEntity(execute = {JnBusinessSuppressTheEmailOfTheDataExclusion.class, JnBusinessDeleteTheDataOfTheEmailFromJn.class, JnBusinessPublishDataExclusionConfirmed.class}, operationHandlers = {})
+@CcpAfterDeleteFromMainEntity(execute = {JnBusinessDeleteTheDataOfTheEmailFromJn.class, JnBusinessPublishDataExclusionConfirmed.class, JnBusinessSuppressTheEmailOfTheDataExclusion.class}, operationHandlers = {})
 @CcpEntityTwin(
 		twinEntityName = "jn_data_exclusion_request_solved",
 		bulkExecutorClass = JnExecuteBulkOperation.class,

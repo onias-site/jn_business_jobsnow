@@ -7,7 +7,7 @@ import com.ccp.decorators.CcpJsonRepresentation;
 import com.ccp.especifications.db.crud.CcpGetEntityId;
 import com.ccp.especifications.db.crud.CcpSelectProcedure;
 import com.ccp.especifications.db.utils.entity.CcpEntity;
-import com.ccp.especifications.db.utils.entity.CcpBusinessDeleteRecordFromEntityAnyWhere;
+import com.ccp.especifications.db.utils.entity.CcpBusinessDeleteFoundRecordFromEntityAnyWhere;
 import com.ccp.especifications.db.utils.entity.decorators.annotations.CcpEntityTwin;
 import com.ccp.especifications.db.utils.entity.decorators.engine.CcpEntityMetaData;
 import com.jn.entities.JnEntityDataExclusionRequestPending;
@@ -20,8 +20,8 @@ import com.jn.utils.JnDeleteKeysFromCache;
  * entities of one cost center whose only primary key field is {@code email}: each cost center declares a subclass with a
  * no-arg constructor naming its entities (jn runs its own after the delete of the request; the others listen to it in
  * {@code jn_write_event_subscribers}). A record is deleted wherever it is, main and twin sides ({@code deleteAnyWhere}),
- * only when it exists, so the decorators of an entity never run for a record that is not there. One read for every
- * presence check (FSED).
+ * only when it exists and once per entity, through the entity: its decorators and side effects run (the groups of {@code jn_grouper} it leaves, the purge of its history, the messages of its after delete) and
+ * never for a record that is not there. One read for every presence check (FSED).
  * <p>
  * Runs in the consumer of the messaging. Input: the request as deleted ({@code email} as a hash with the readable one in
  * {@code originalEmail}), or only the readable {@code email}.
@@ -73,9 +73,9 @@ public abstract class JnBusinessDeleteTheDataOfTheEmail implements CcpBusiness {
 	 * @return the procedure with the deletion
 	 */
 	private static CcpSelectProcedure withTheDeletionOf(CcpSelectProcedure procedure, CcpEntity entity, CcpJsonRepresentation emailToDelete) {
-		CcpBusiness deleteAnyWhere = new CcpBusinessDeleteRecordFromEntityAnyWhere(entity, emailToDelete);
+		CcpBusiness deleteTheMainSide = new CcpBusinessDeleteFoundRecordFromEntityAnyWhere(entity, entity, emailToDelete);
 		CcpSelectProcedure procedureWithTheMainSide = procedure
-				.ifThisIdIsPresentInEntity(entity).executeAction(deleteAnyWhere).and();
+				.ifThisIdIsPresentInEntity(entity).executeAction(deleteTheMainSide).and();
 
 		CcpEntityMetaData entityMetaData = entity.getEntityMetaData();
 		Class<?> configurationClass = entityMetaData.configurationClass;
@@ -86,8 +86,9 @@ public abstract class JnBusinessDeleteTheDataOfTheEmail implements CcpBusiness {
 		}
 
 		CcpEntity twinEntity = entity.getTwinEntity();
+		CcpBusiness deleteTheTwinSide = new CcpBusinessDeleteFoundRecordFromEntityAnyWhere(entity, twinEntity, emailToDelete);
 		CcpSelectProcedure procedureWithBothSides = procedureWithTheMainSide
-				.ifThisIdIsPresentInEntity(twinEntity).executeAction(deleteAnyWhere).and();
+				.ifThisIdIsPresentInEntity(twinEntity).executeAction(deleteTheTwinSide).and();
 		return procedureWithBothSides;
 	}
 
