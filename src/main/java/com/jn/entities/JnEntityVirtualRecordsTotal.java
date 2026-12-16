@@ -1,6 +1,7 @@
 package com.jn.entities;
 
 import java.util.List;
+import java.util.Map;
 
 import com.ccp.constants.CcpOtherConstants;
 import com.ccp.decorators.CcpJsonFieldName;
@@ -70,6 +71,25 @@ public class JnEntityVirtualRecordsTotal {
 		CcpJsonRepresentation parentJson = getParentJson(entityName);
 		String parentId = ENTITY.calculateId(parentJson);
 		return parentId;
+	}
+
+	/**
+	 * Adds a difference to how many records one side of the entity has now, atomically: a total that reaches 0 or less
+	 * deletes the group, and a negative difference on a group that does not exist creates nothing (so an entity that is not
+	 * counted is never given a group).
+	 * @param twinSide whether the twin side of the entity (kept in the twin side of the grouper) is the one changed
+	 * @param entityName the name of the main side of the counted entity
+	 * @param difference the records that entered the side (negative when they left it)
+	 */
+	public static void addToTheTotal(boolean twinSide, String entityName, long difference) {
+		String parentId = getParentId(entityName);
+		CcpJsonRepresentation parentJson = getParentJson(entityName);
+		CcpJsonRepresentation deltas = CcpOtherConstants.EMPTY_JSON.put(Counters.total, difference);
+		Map<String, CcpJsonRepresentation> deltasByParentId = Map.of(parentId, deltas);
+		Map<String, CcpJsonRepresentation> parents = Map.of(parentId, parentJson);
+		CcpEntity grouper = JnGroupers.getGrouper(twinSide);
+		CcpEntityMetaData parentDetails = ENTITY.getEntityMetaData();
+		JnGroupers.addToCounters(grouper, parentDetails.entityName, entityName, deltasByParentId, parents);
 	}
 
 	/**

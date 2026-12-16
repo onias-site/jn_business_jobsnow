@@ -21,6 +21,7 @@ import com.ccp.especifications.http.CcpErrorHttpClient;
 import com.jn.entities.JnEntityDisposableRecord;
 import com.jn.entities.JnEntityGrouper;
 import com.jn.entities.JnEntityVirtualDisposableRecordToPurge;
+import com.jn.entities.JnEntityVirtualRecordsTotal;
 import com.jn.json.fields.validation.JnJsonCommonsFields;
 import com.jn.utils.JnGroupers;
 
@@ -136,7 +137,19 @@ public class JnBusinessPurgeExpiredDisposableRecords implements CcpBusiness {
 		Set<String> entityNames = expiredIdsByEntity.keySet();
 		for (String entityName : entityNames) {
 			List<String> expiredIds = expiredIdsByEntity.get(entityName);
-			purgedDocuments += deleteByIds(entityName, expiredIds, Long.MAX_VALUE);
+			long purgedOfTheEntity = deleteByIds(entityName, expiredIds, Long.MAX_VALUE);
+			purgedDocuments += purgedOfTheEntity;
+			// the delete by query passes by no decorator: the total of an entity counted in jn_grouper
+			// (@CcpEntityGrouperChildTotal, since 2026-12-15) loses here what was purged; an entity not counted has no group,
+			// and the negative difference creates none
+			boolean nothingPurged = purgedOfTheEntity == 0;
+
+			if(nothingPurged) {
+				continue;
+			}
+
+			long purgedAsDifference = -purgedOfTheEntity;
+			JnEntityVirtualRecordsTotal.addToTheTotal(false, entityName, purgedAsDifference);
 		}
 		// a copy expires one period after its write, later than the end of the period of its document: while it is valid,
 		// its group keeps the expired children, so that the next purge finds the copy again

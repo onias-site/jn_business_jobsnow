@@ -66,7 +66,16 @@ public class JnEntityBotCommand implements CcpEntityConfigurator {
 		/** The {@code parameterName} field: text, list. */
 		@CcpJsonFieldTypeString(allowsEmptyString = false)
 		@CcpJsonFieldValidatorArray
-		parameterName
+		parameterName,
+
+		/**
+		 * The {@code exitBusiness} field (since 2026-12-15): optional, the class name of the business that the default
+		 * command {@code /sair} ({@code /exit}) runs when it leaves this command, as the bot runs the engine of a step; the
+		 * text it returns under {@code botReply} goes after the notice of the command left. Absent, leaving the command
+		 * only ends its session.
+		 */
+		@CcpJsonFieldTypeString(minLength = 1)
+		exitBusiness
 		;
 
 	}

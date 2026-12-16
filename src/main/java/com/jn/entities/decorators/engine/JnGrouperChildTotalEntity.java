@@ -1,8 +1,5 @@
 package com.jn.entities.decorators.engine;
 
-import java.util.Map;
-
-import com.ccp.constants.CcpOtherConstants;
 import com.ccp.decorators.CcpJsonRepresentation;
 import com.ccp.decorators.CcpReflectionConstructorDecorator;
 import com.ccp.dependency.injection.CcpDependencyInjection;
@@ -15,7 +12,6 @@ import com.ccp.especifications.db.utils.entity.decorators.engine.CcpEntityMetaDa
 import com.ccp.especifications.db.utils.entity.decorators.interfaces.CcpEntityConfigurator;
 import com.jn.entities.JnEntityVirtualRecordsTotal;
 import com.jn.utils.JnDeleteKeysFromCache;
-import com.jn.utils.JnGroupers;
 
 /**
  * Decorator of {@code @CcpEntityGrouperChildTotal} (given as its {@code value}): keeps how many records each side of
@@ -137,14 +133,7 @@ public class JnGrouperChildTotalEntity extends CcpEntityDelegator {
 		}
 
 		int difference = presentAfter ? 1 : -1;
-		String parentId = JnEntityVirtualRecordsTotal.getParentId(mainEntityName);
-		CcpJsonRepresentation parentJson = JnEntityVirtualRecordsTotal.getParentJson(mainEntityName);
-		CcpJsonRepresentation deltas = CcpOtherConstants.EMPTY_JSON.put(JnEntityVirtualRecordsTotal.Counters.total, difference);
-		Map<String, CcpJsonRepresentation> deltasByParentId = Map.of(parentId, deltas);
-		Map<String, CcpJsonRepresentation> parents = Map.of(parentId, parentJson);
-		CcpEntity grouper = JnGroupers.getGrouper(twinSide);
-		CcpEntityMetaData parentDetails = JnEntityVirtualRecordsTotal.ENTITY.getEntityMetaData();
-		JnGroupers.addToCounters(grouper, parentDetails.entityName, mainEntityName, deltasByParentId, parents);
+		JnEntityVirtualRecordsTotal.addToTheTotal(twinSide, mainEntityName, difference);
 	}
 
 	/**

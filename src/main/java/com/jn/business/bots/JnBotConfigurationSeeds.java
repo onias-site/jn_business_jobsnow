@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.ccp.business.CcpBusiness;
 import com.ccp.constants.CcpOtherConstants;
 import com.ccp.decorators.CcpJsonFieldName;
 import com.ccp.decorators.CcpJsonRepresentation;
@@ -94,21 +95,50 @@ public final class JnBotConfigurationSeeds {
 	 * @return the seeds with the command added
 	 */
 	public JnBotConfigurationSeeds command(String commandName, CcpJsonFieldName... parameterNames) {
+		CcpJsonRepresentation command = this.getCommand(commandName, parameterNames);
+		List<CcpJsonRepresentation> records = Arrays.asList(command);
+		JnBotConfigurationSeeds seeds = this.add(JnEntityBotCommand.ENTITY, records);
+		return seeds;
+	}
+
+	/**
+	 * Adds a command of the bot, as {@link #command(String, CcpJsonFieldName...)}, with the business that the default
+	 * command {@code /sair} runs when it leaves this command (since 2026-12-15): its {@code botReply} goes after the notice
+	 * of the command left.
+	 * @param commandName the canonical name of the command
+	 * @param exitBusiness the business run on leaving the command
+	 * @param parameterNames the parameters, none for a command without parameters
+	 * @return the seeds with the command added
+	 */
+	public JnBotConfigurationSeeds command(String commandName, Class<? extends CcpBusiness> exitBusiness, CcpJsonFieldName... parameterNames) {
+		CcpJsonRepresentation command = this.getCommand(commandName, parameterNames);
+		String exitBusinessName = exitBusiness.getName();
+		CcpJsonRepresentation commandWithExitBusiness = command.put(JnEntityBotCommand.Fields.exitBusiness, exitBusinessName);
+		List<CcpJsonRepresentation> records = Arrays.asList(commandWithExitBusiness);
+		JnBotConfigurationSeeds seeds = this.add(JnEntityBotCommand.ENTITY, records);
+		return seeds;
+	}
+
+	/**
+	 * The record of a command: its name, the bot and, when there are some, the names of its parameters.
+	 * @param commandName the canonical name of the command
+	 * @param parameterNames the parameters, none for a command without parameters
+	 * @return the record
+	 */
+	private CcpJsonRepresentation getCommand(String commandName, CcpJsonFieldName... parameterNames) {
 		CcpJsonRepresentation commandWithName = CcpOtherConstants.EMPTY_JSON.put(JnJsonInstantMessengerFields.commandName, commandName);
 		CcpJsonRepresentation command = commandWithName.put(JnJsonInstantMessengerFields.botName, this.botName);
 		boolean hasNoParameters = parameterNames.length == 0;
+
 		if(hasNoParameters) {
-			List<CcpJsonRepresentation> records = Arrays.asList(command);
-			JnBotConfigurationSeeds seeds = this.add(JnEntityBotCommand.ENTITY, records);
-			return seeds;
+			return command;
 		}
+
 		Stream<CcpJsonFieldName> parameterNamesStream = Arrays.stream(parameterNames);
 		Stream<String> parameterNamesAsText = parameterNamesStream.map(parameterName -> parameterName.name());
 		List<String> parameters = parameterNamesAsText.collect(Collectors.toList());
 		CcpJsonRepresentation commandWithParameters = command.put(JnEntityBotCommand.Fields.parameterName, parameters);
-		List<CcpJsonRepresentation> records = Arrays.asList(commandWithParameters);
-		JnBotConfigurationSeeds seeds = this.add(JnEntityBotCommand.ENTITY, records);
-		return seeds;
+		return commandWithParameters;
 	}
 
 	/**
