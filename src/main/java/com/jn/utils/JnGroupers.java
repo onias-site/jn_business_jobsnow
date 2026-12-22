@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.function.Function;
 
 import com.ccp.constants.CcpOtherConstants;
@@ -32,6 +33,18 @@ import com.jn.entities.JnEntityGrouper;
  * none overwrites the other. Nothing is read before writing.
  */
 public final class JnGroupers {
+
+	/** The pieces of the text of the counters of a group. */
+	enum CountersText implements CcpJsonFieldName {
+		/** The start of the text. */
+		START { public String getValue() { return "{"; } },
+		/** The end of the text. */
+		END { public String getValue() { return "}"; } },
+		/** What separates the counters. */
+		SEPARATOR { public String getValue() { return ","; } },
+		/** A key and its counter. */
+		COUNTER { public String getValue() { return "\"%s\":%d"; } },
+	}
 
 	/** The scripts run over a group, and their parameters. */
 	enum Scripts implements CcpJsonFieldName {
@@ -507,6 +520,51 @@ public final class JnGroupers {
 			CcpJsonRepresentation groupWithParentJson = groupKey.put(JnEntityGrouper.Fields.parentJson, parentJson);
 			CcpJsonRepresentation groupWithChildren = groupWithParentJson.put(JnEntityGrouper.Fields.child, children);
 			CcpJsonRepresentation group = groupWithChildren.put(JnEntityGrouper.Fields.childCount, childCount);
+			String groupId = grouper.calculateId(groupKey);
+			CcpBulkItem item = new CcpBulkItem(group, CcpBulkEntityOperationType.create, grouper, groupId);
+			items.add(item);
+		}
+		return items;
+	}
+
+	/**
+	 * The bulk items that create, on the main side of the grouper, whole groups of counters already known (written by bulk,
+	 * which the decorator of {@code @CcpEntityGrouperChildCounter} does not see). The text of the counters is the one the
+	 * script {@code addToCounters} writes, the keys as they are: a JSON handler may escape some characters ({@code &}), and
+	 * the script, which reads the text and not the JSON, would take the escaped key for another one. A group that already
+	 * exists is replaced.
+	 * @param parentName the kind of group
+	 * @param childName the name of the entity of the counted records
+	 * @param parentJsonByParentId the values each parent id came from
+	 * @param countersByParentId the counter of each key of each parent; a key holds no quote
+	 * @return one bulk item per group
+	 */
+	public static List<CcpBulkItem> getItemsToCreateCounters(String parentName, String childName, Map<String, CcpJsonRepresentation> parentJsonByParentId, Map<String, ? extends Map<String, Integer>> countersByParentId) {
+		CcpEntity grouper = getGrouper(false);
+		List<CcpBulkItem> items = new ArrayList<>();
+		Set<String> parentIds = countersByParentId.keySet();
+		String counterPattern = CountersText.COUNTER.getValue();
+		String separator = CountersText.SEPARATOR.getValue();
+		String start = CountersText.START.getValue();
+		String end = CountersText.END.getValue();
+		for (String parentId : parentIds) {
+			Map<String, Integer> counters = countersByParentId.get(parentId);
+			StringJoiner countersText = new StringJoiner(separator, start, end);
+			Set<String> keys = counters.keySet();
+			for (String key : keys) {
+				Integer count = counters.get(key);
+				String counterText = String.format(counterPattern, key, count);
+				countersText.add(counterText);
+			}
+			String child = countersText.toString();
+			List<String> children = List.of(child);
+			int keysCount = counters.size();
+			CcpJsonRepresentation parentJson = parentJsonByParentId.get(parentId);
+			CcpJsonRepresentation groupKey = getGroupKey(parentName, childName, parentId);
+			CcpJsonRepresentation group = groupKey
+					.put(JnEntityGrouper.Fields.parentJson, parentJson)
+					.put(JnEntityGrouper.Fields.child, children)
+					.put(JnEntityGrouper.Fields.childCount, keysCount);
 			String groupId = grouper.calculateId(groupKey);
 			CcpBulkItem item = new CcpBulkItem(group, CcpBulkEntityOperationType.create, grouper, groupId);
 			items.add(item);
